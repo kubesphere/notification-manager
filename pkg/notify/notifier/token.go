@@ -14,7 +14,6 @@ type token struct {
 	accessToken   string
 	accessTokenAt time.Time
 	expires       time.Duration
-	mutex         sync.Mutex
 }
 
 type AccessTokenService struct {
