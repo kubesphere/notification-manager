@@ -2,15 +2,12 @@ package route
 
 import (
 	"context"
-	"fmt"
-	"strings"
 
 	"github.com/go-kit/kit/log"
 	"github.com/go-kit/kit/log/level"
 	"github.com/modern-go/reflect2"
 
 	"github.com/kubesphere/notification-manager/apis/v2beta2"
-	"github.com/kubesphere/notification-manager/pkg/constants"
 	"github.com/kubesphere/notification-manager/pkg/controller"
 	"github.com/kubesphere/notification-manager/pkg/internal"
 	"github.com/kubesphere/notification-manager/pkg/stage"
@@ -54,53 +51,20 @@ func (s *routeStage) Exec(ctx context.Context, l log.Logger, data interface{}) (
 		return ctx, nil, err
 	}
 
-	// Grouping alerts by cluster and namespace
-	alertMap := make(map[string][]*template.Alert)
-	for _, alert := range input {
-		key := ""
-		rl := alert.Labels[constants.RuleLevel]
-		if rl == constants.RuleLevelNamespace {
-			ns := alert.Labels[constants.Namespace]
-			cluster := alert.Labels[constants.Cluster]
-			key = fmt.Sprintf("%s|%s", cluster, ns)
-		}
-
-		as := alertMap[key]
-		as = append(as, alert)
-		alertMap[key] = as
-	}
-
 	m := make(map[string]*packet)
-	routePolicy := s.notifierCtl.GetRoutePolicy()
-	for key, alerts := range alertMap {
-		var tenantRcvs []internal.Receiver
-		if routePolicy != RouterOnly {
-			pair := strings.Split(key, "|")
-			cluster := pair[0]
-			ns := ""
-			if len(pair) > 1 {
-				ns = pair[1]
+	policy := s.notifierCtl.GetRoutePolicy()
+	for _, alert := range input {
+		routed := s.rcvsFromRouter(alert, routers)
+		scopes := s.notifierCtl.ScopeKeys(ctx, alert)
+		rcvs := matchReceivers(policy, routed, scopes, func() []internal.Receiver {
+			return s.notifierCtl.AutomaticReceivers(ctx, alert, scopes)
+		})
+		for _, rcv := range rcvs {
+			hash := rcv.GetHash()
+			if m[hash] == nil {
+				m[hash] = &packet{receiver: rcv}
 			}
-			tenantRcvs = s.notifierCtl.RcvsFromNs(cluster, &ns)
-		}
-		for _, alert := range alerts {
-			rcvs := s.rcvsFromRouter(alert, routers)
-			if !(routePolicy == RouterFirst && len(rcvs) != 0) {
-				rcvs = append(rcvs, tenantRcvs...)
-			}
-
-			rcvs = deduplication(rcvs)
-			for _, rcv := range rcvs {
-				hash := rcv.GetHash()
-				p := m[hash]
-				if p == nil {
-					p = &packet{
-						receiver: rcv,
-					}
-				}
-				p.alerts = append(p.alerts, alert)
-				m[hash] = p
-			}
+			m[hash].alerts = append(m[hash].alerts, alert)
 		}
 	}
 
@@ -150,4 +114,18 @@ func deduplication(rcvs []internal.Receiver) []internal.Receiver {
 	}
 
 	return res
+}
+
+// Check scoped Router candidates before deciding whether RouterFirst falls back.
+func matchReceivers(policy string, routed []internal.Receiver, scopes map[string]bool, automatic func() []internal.Receiver) []internal.Receiver {
+	var matches []internal.Receiver
+	for _, r := range routed {
+		if id := r.GetTenantID(); !controller.IsScope(id) || scopes[id] {
+			matches = append(matches, r)
+		}
+	}
+	if policy != RouterOnly && !(policy == RouterFirst && len(matches) > 0) {
+		matches = append(matches, automatic()...)
+	}
+	return deduplication(matches)
 }

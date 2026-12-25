@@ -250,9 +250,20 @@ The key `tenant` is the type of the sidecar which is the only supported sidecar 
 
 #### Tenant sidecar
 
-A tenant sidecar is used to receive all users who have the right to access a namespace.
-A tenant sidecar must provide `/api/v2/tenant?namespace=<namespace>` API on port 19094, Notification Manager calls this API to receive all users who have the right to access a namespace.
-The request parameter is the namespace, the response body is a list of users.
+Notification Manager queries the local tenant sidecar on port 19094 for each alert. Both GET endpoints use the original `cluster` and `namespace` query parameters and accept a JSON body with the alert's labels and annotations. Older tenant handlers can continue reading only the query parameters. The new scope endpoint is queried only when enabled scope receivers exist.
+
+| Endpoint | Example response |
+| --- | --- |
+| `GET /api/v2/tenant` | `["alice","bob"]` |
+| `GET /api/v2/scopes` | `{"tenant":["tenant-a","tenant-b"],"project":["p1"]}` |
+
+Example request body for either endpoint
+
+```json
+{"labels":{"cluster":"east","namespace":"prod","source":"container-service"},"annotations":{"summary":"Workload unavailable"}}
+```
+
+The sidecar validates source and resource ownership before returning identifiers. Scope types and IDs must be nonempty Kubernetes label values. A failed or unsupported scope lookup yields no scoped recipients and does not add any fallback recipients. Global and tenant routing remain independent. Keep the sidecar connection direct because intermediaries may discard GET bodies.
 
 A tenant sidecar supports the following fields:
 

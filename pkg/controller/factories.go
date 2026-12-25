@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/kubesphere/notification-manager/apis/v2beta2"
@@ -52,21 +53,59 @@ func init() {
 	configFactories[constants.Telegram] = telegram.NewConfig
 }
 
+const (
+	externalLabels      = "notification.kubesphere.io/external-labels"
+	externalAnnotations = "notification.kubesphere.io/external-annotations"
+)
+
+func extensionValues(obj *v2beta2.Receiver, key string) (map[string]string, error) {
+	raw, ok := obj.Annotations[key]
+	if !ok {
+		return nil, nil
+	}
+	var values map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &values); err != nil || values == nil {
+		return nil, fmt.Errorf("%s must be a JSON object of strings", key)
+	}
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		str, ok := v.(string)
+		if !ok || k == "" {
+			return nil, fmt.Errorf("%s requires nonempty keys and string values", key)
+		}
+		out[k] = str
+	}
+	return out, nil
+}
+
 func NewReceivers(tenantID string, obj *v2beta2.Receiver) map[string]internal.Receiver {
+	receivers, _ := buildReceivers(tenantID, obj)
+	return receivers
+}
+
+func buildReceivers(tenantID string, obj *v2beta2.Receiver) (map[string]internal.Receiver, error) {
 
 	if obj == nil {
-		return nil
+		return nil, nil
 	}
-
+	labels, err := extensionValues(obj, externalLabels)
+	if err != nil {
+		return nil, err
+	}
+	annotations, err := extensionValues(obj, externalAnnotations)
+	if err != nil {
+		return nil, err
+	}
 	m := make(map[string]internal.Receiver)
 	for k, fn := range receiverFactories {
 		if r := fn(tenantID, obj); !reflect2.IsNil(r) {
+			r.SetExtensions(internal.Extensions{Labels: labels, Annotations: annotations})
 			r.SetHash(utils.Hash(r))
 			m[fmt.Sprintf("%s/%s", k, obj.Name)] = r
 		}
 	}
 
-	return m
+	return m, nil
 }
 
 func NewConfigs(obj *v2beta2.Config) map[string]internal.Config {
