@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-kit/kit/log"
@@ -43,8 +43,6 @@ const (
 	opUpdate      = "update"
 	opDel         = "delete"
 	nsEnvironment = "NAMESPACE"
-
-	tenantSidecarURL = "http://localhost:19094/api/v2/tenant"
 )
 
 var (
@@ -59,8 +57,10 @@ type Controller struct {
 	defaultConfigSelector *metav1.LabelSelector
 	// Label key used to distinguish different user
 	tenantKey string
-	// Whether to use sidecar to get tenant list.
-	tenantSidecar bool
+	// The current tenant sidecar determines the routing protocol.
+	tenantSidecar atomic.Pointer[v2beta2.Sidecar]
+	scopeCount    atomic.Int64
+	sidecarURL    string
 	// Label selector to filter valid global Receiver CR
 	globalReceiverSelector *metav1.LabelSelector
 	// Label selector to filter valid tenant Receiver CR
@@ -125,6 +125,7 @@ func New(ctx context.Context, logger log.Logger) (*Controller, error) {
 
 	return &Controller{
 		ctx:                    ctx,
+		sidecarURL:             "http://localhost:19094/api/v2",
 		logger:                 logger,
 		cache:                  informerCache,
 		tenantKey:              defaultTenantKey,
@@ -236,6 +237,7 @@ func (c *Controller) nmChange(t *task) {
 
 	if t.op == opDel {
 		c.tenantKey = defaultTenantKey
+		c.tenantSidecar.Store(nil)
 		c.globalReceiverSelector = nil
 		c.tenantReceiverSelector = nil
 		c.defaultConfigSelector = nil
@@ -271,12 +273,7 @@ func (c *Controller) nmChange(t *task) {
 	}
 
 	c.ReceiverOpts = spec.Receivers.Options
-	c.tenantSidecar = false
-	if spec.Sidecars != nil {
-		if sidecar, ok := spec.Sidecars[v2beta2.Tenant]; ok && sidecar != nil {
-			c.tenantSidecar = true
-		}
-	}
+	c.tenantSidecar.Store(spec.Sidecars[v2beta2.Tenant])
 
 	c.history = spec.History
 	c.groupLabels = spec.GroupLabels
@@ -441,110 +438,53 @@ func (c *Controller) receiverChanged(t *task) {
 	}
 
 	newResourceVersion, _ := strconv.ParseUint(receiver.ResourceVersion, 10, 64)
-	newTenantID := c.getTenantID(receiver.Labels)
-	if len(newTenantID) == 0 {
-		_ = level.Warn(c.logger).Log("msg", "Ignore receiver because of empty tenantID", "name", receiver.Name, "tenantKey", c.tenantKey)
-		return
-	}
-
-	oldTenantID := ""
-	oldResourceVersion := uint64(0)
-	suffix := fmt.Sprintf("/%s", receiver.Name)
-	for id := range c.receivers {
-		found := false
-		for k := range c.receivers[id] {
-			if strings.HasSuffix(k, suffix) {
-				oldTenantID = id
-				oldResourceVersion = c.receivers[id][k].GetResourceVersion()
-				found = true
-				if t.op == opDel {
-					delete(c.receivers[id], k)
-				} else {
-					break
-				}
+	id := c.receiverID(receiver.Labels)
+	suffix := "/" + receiver.Name
+	// Remove the previous entry even if the new labels or annotations are invalid.
+	for oldID, bucket := range c.receivers {
+		for key, old := range bucket {
+			if !strings.HasSuffix(key, suffix) {
+				continue
+			}
+			if newResourceVersion != 0 && newResourceVersion < old.GetResourceVersion() {
+				return
+			}
+			if t.op != opDel && newResourceVersion != 0 && newResourceVersion == old.GetResourceVersion() && oldID == id {
+				return
+			}
+			delete(bucket, key)
+			if IsScope(oldID) && old.Enabled() {
+				c.scopeCount.Add(-1)
 			}
 		}
-
-		if found {
-			break
+		if len(bucket) == 0 {
+			delete(c.receivers, oldID)
 		}
 	}
-
 	if t.op == opDel {
 		return
 	}
-
-	if newResourceVersion < oldResourceVersion {
-		_ = level.Info(c.logger).Log("msg", "A newer receiver had added", "op", t.op, "name", receiver.Name)
+	if id == "" {
+		_ = level.Warn(c.logger).Log("msg", "Ignoring receiver with invalid or ambiguous ownership", "name", receiver.Name)
 		return
 	}
-
-	if newResourceVersion == oldResourceVersion && newTenantID == oldTenantID {
-		_ = level.Debug(c.logger).Log("msg", "Receiver has no change", "op", t.op, "name", receiver.Name)
+	receivers, err := buildReceivers(id, receiver)
+	if err != nil {
+		_ = level.Error(c.logger).Log("msg", "Invalid receiver extensions", "name", receiver.Name, "err", err)
 		return
 	}
-
-	// Delete the old receiver.
-	if t.op == opUpdate {
-		for k := range c.receivers[oldTenantID] {
-			if strings.HasSuffix(k, suffix) {
-				delete(c.receivers[oldTenantID], k)
-			}
+	for key, r := range receivers {
+		if c.receivers[id] == nil {
+			c.receivers[id] = make(map[string]internal.Receiver)
+		}
+		c.receivers[id][key] = r
+		if IsScope(id) && r.Enabled() {
+			c.scopeCount.Add(1)
 		}
 	}
-
-	receivers := NewReceivers(newTenantID, receiver)
-	if _, ok := c.receivers[newTenantID]; !ok {
-		c.receivers[newTenantID] = make(map[string]internal.Receiver)
-	}
-	for k, v := range receivers {
-		if !reflect2.IsNil(v) {
-			c.receivers[newTenantID][k] = v
-		}
-	}
-
-	_ = level.Info(c.logger).Log("msg", "Receiver changed", "op", t.op, "name", receiver.Name)
 }
 
-func (c *Controller) tenantIDFromNs(cluster, namespace string) ([]string, error) {
-	tenantIDs := make([]string, 0)
-	// Use namespace as TenantID directly if tenantSidecar not provided.
-	if !c.tenantSidecar {
-		tenantIDs = append(tenantIDs, namespace)
-		return tenantIDs, nil
-	}
-
-	p := make(map[string]string)
-	p[constants.Cluster] = cluster
-	p[constants.Namespace] = namespace
-	u, err := utils.UrlWithParameters(tenantSidecarURL, p)
-	if err != nil {
-		return nil, err
-	}
-
-	request, err := http.NewRequest(http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "application/json")
-
-	body, err := utils.DoHttpRequest(context.Background(), nil, request)
-	if err != nil {
-		return nil, err
-	}
-
-	res := make([]string, 0)
-	if err := utils.JsonUnmarshal(body, &res); err != nil {
-		return nil, err
-	}
-
-	_ = level.Debug(c.logger).Log("msg", "get tenants from namespace", "cluster", cluster, "namespace", namespace, "tenant", utils.ArrayToString(res, ","))
-
-	return res, nil
-}
-
-// `matchingConfig` used to get a matched config for a receiver.
-// It will return true when config is found.
+// Select a channel config within the receiver's ownership boundary.
 func getMatchedConfig(r internal.Receiver, configs map[string]map[string]internal.Config) bool {
 
 	match := func(configs map[string]internal.Config, selector *v2beta2.LabelSelector) bool {
@@ -571,7 +511,8 @@ func getMatchedConfig(r internal.Receiver, configs map[string]map[string]interna
 
 	tenantID := r.GetTenantID()
 	configSelector := r.GetConfigSelector()
-	if tenantID == globalTenantID {
+	// Scoped receivers share the default Config pool, never a same-named tenant.
+	if tenantID == globalTenantID || IsScope(tenantID) {
 		return match(configs[defaultConfig], configSelector)
 	} else {
 		if found := match(configs[tenantID], configSelector); !found {
@@ -582,20 +523,7 @@ func getMatchedConfig(r internal.Receiver, configs map[string]map[string]interna
 	}
 }
 
-func (c *Controller) RcvsFromNs(cluster string, namespace *string) []internal.Receiver {
-
-	// Global receiver should receive all notifications.
-	tenants := []string{globalTenantID}
-	if namespace != nil && len(*namespace) > 0 {
-		// Get all tenants which need to receive the notifications in this namespace.
-		tenantIDs, err := c.tenantIDFromNs(cluster, *namespace)
-		if err != nil {
-			_ = level.Error(c.logger).Log("msg", "get tenantID error", "err", err, "namespace", *namespace)
-		} else {
-			tenants = append(tenants, tenantIDs...)
-		}
-	}
-
+func (c *Controller) receiversForIDs(tenants []string) []internal.Receiver {
 	t := &task{
 		run: func(t *task) {
 			var rcvs []internal.Receiver
@@ -883,12 +811,15 @@ func (c *Controller) GetCredential(credential *v2beta2.Credential) (string, erro
 // the notification config type must match the notification receiver type.
 func (c *Controller) GenerateReceivers(nr *v2beta2.Receiver, nc *v2beta2.Config) ([]internal.Receiver, error) {
 
-	tenantID := c.getTenantID(nr.Labels)
+	tenantID := c.receiverID(nr.Labels)
 	if len(tenantID) == 0 {
 		return nil, utils.Error("unknown tenant")
 	}
 
-	receivers := NewReceivers(tenantID, nr)
+	receivers, err := buildReceivers(tenantID, nr)
+	if err != nil {
+		return nil, err
+	}
 	configs := NewConfigs(nc)
 	var rcvs []internal.Receiver
 	for _, r := range receivers {
@@ -963,6 +894,9 @@ func (c *Controller) GetActiveSilences(ctx context.Context, tenant string) ([]v2
 	// Get global silence.
 	if utils.StringIsNil(tenant) {
 		selector = c.globalReceiverSelector.DeepCopy()
+	} else if IsScope(tenant) {
+		kind, id, _ := strings.Cut(strings.TrimPrefix(tenant, scopePrefix), "/")
+		selector = &metav1.LabelSelector{MatchLabels: map[string]string{"type": "scope", "scope": kind, "scope-id": id}}
 	} else {
 		// Get tenant silence.
 		selector = c.tenantReceiverSelector.DeepCopy()

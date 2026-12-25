@@ -30,7 +30,8 @@ spec:
     {{- toYaml .Values.notificationmanager.volumes | nindent 4 }}
   defaultSecretNamespace:
     {{- toYaml .Values.notificationmanager.defaultSecretNamespace | nindent 4 }}
-  {{- if .Values.kubesphere.enabled }}
+  {{- $sidecar := include "nm.tenantSidecar" . }}
+  {{- if eq $sidecar "kubesphere" }}
   sidecars:
     tenant:
   {{- if .Values.kubesphere.image }}
@@ -40,6 +41,14 @@ spec:
   {{- end }}
       name: tenant
       type: kubesphere
+  {{- else if eq $sidecar "nexus" }}
+  {{- $image := default dict .Values.nexus.image }}
+  sidecars:
+    tenant:
+      image: {{ include "global.imageRegistry" . }}{{ $image.repo | default "kubesphere/notification-tenant-sidecar-nexus" }}:{{ $image.tag | default "v1.0.0" }}
+      imagePullPolicy: {{ $image.pullPolicy | default "IfNotPresent" }}
+      name: tenant
+      type: nexus
   {{- end }}
   template:
     {{- toYaml .Values.notificationmanager.template | nindent 4 }}

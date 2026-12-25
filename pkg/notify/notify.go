@@ -153,13 +153,23 @@ func setReceiver(alertData []*template.Data, receiver internal.Receiver, alertMa
 }
 
 func (s *notifyStage) addExtensionLabels(receiver internal.Receiver, data *template.Data) {
-	if receiver.GetName() == "" {
-		return
-	}
-
+	ext := receiver.GetExtensions()
 	for _, alert := range data.Alerts {
-		if alert.Labels[constants.ReceiverName] == "" {
+		if receiver.GetName() != "" && alert.Labels[constants.ReceiverName] == "" {
 			alert.Labels[constants.ReceiverName] = receiver.GetName()
+		}
+		fillMissing(alert.Labels, ext.Labels)
+		fillMissing(alert.Annotations, ext.Annotations)
+	}
+	if len(ext.Labels) > 0 || len(ext.Annotations) > 0 {
+		data.Format()
+	}
+}
+
+func fillMissing(dst template.KV, values map[string]string) {
+	for k, v := range values {
+		if _, exists := dst[k]; !exists {
+			dst[k] = v
 		}
 	}
 }

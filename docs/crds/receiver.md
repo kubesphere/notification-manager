@@ -2,10 +2,35 @@
 
 ## Overview
 
-`Receiver` is used to define the notification format and destinations to which notifications will be sent.
-`Receiver` can be categorized into 2 types `global` and `tenant` by label like `type = global`, `type = tenant` :
-- A global receiver receives all notifications and then send notifications regardless tenant info(user or namespace).
-- A tenant receiver only receives notifications from the namespaces that the tenant has access to.
+A `Receiver` defines how notifications are formatted and where they are sent. The `type` label determines which notifications the receiver receives.
+
+- A global receiver (`type: global`) receives notifications regardless of tenant or scope.
+- A scope receiver (`type: scope`) receives notifications that match both its `scope` and `scope-id` labels.
+- A tenant receiver (`type: tenant`) receives notifications associated with its tenant ID.
+
+## Outgoing metadata
+
+Global, tenant, and scope receivers can all add labels and annotations to outgoing alerts on any notification channel. For example, this global receiver adds the source fleet and region when forwarding alerts to another notification manager.
+
+```yaml
+apiVersion: notification.kubesphere.io/v2beta2
+kind: Receiver
+metadata:
+  name: forward-east
+  labels:
+    type: global
+  annotations:
+    notification.kubesphere.io/external-labels: '{"fleet":"east","source":"container-service"}'
+    notification.kubesphere.io/external-annotations: '{"region":"East"}'
+spec:
+  webhook:
+    enabled: true
+    url: https://nm.example.com/api/v2/alerts
+```
+
+Both annotations are optional JSON objects with string values. All channels receive a private copy of the outgoing alerts with missing keys filled in before rendering. Existing alert values take precedence. The additions do not affect local routing, grouping, or history. Invalid extension data prevents the receiver from loading.
+
+## Channels
 
 A receiver resource allows the user to define:
 
@@ -54,7 +79,7 @@ spec:
           secretKeyRef:
             key: secret
             name: global-receiver-secret
-            namespace: kubesphere-monitoring-system  
+            namespace: kubesphere-monitoring-system
     dingtalkConfigSelector:
       matchLabels:
         type: tenant
@@ -130,7 +155,7 @@ An email receiver allows the user to define:
 - `enabled` - Whether to enable receiver.
 - `template` - The name of the template that generated notifications. For more information, please refer to [template](../template.md).
 - `subjectTemplate` - The name of the template that generated email subject.
-- `tmplText` - The configmap that the template text file be in. For more information, please refer to [template](../template.md). 
+- `tmplText` - The configmap that the template text file be in. For more information, please refer to [template](../template.md).
 - `tmplType` - The type of the email content, `html` or `text`, default type is `html`.
 - `to` - Who will receiver the email.
 
@@ -166,7 +191,7 @@ spec:
           secretKeyRef:
             key: secret
             name: global-receiver-secret
-            namespace: kubesphere-monitoring-system  
+            namespace: kubesphere-monitoring-system
     department:
       - dev
     feishuConfigSelector:
@@ -250,12 +275,12 @@ A pushover receiver allows the user to define:
 - `titleTemplate` - The name of the template that generated message title.
 - `tmplText` - The configmap that the template text file be in. For more information, please refer to [template](../template.md).
 
-### User Profile 
+### User Profile
 
 A profile allows the user to define:
 
 - `userKey` - Who will receive the notifications. `userKey`  is 30 characters long, case-sensitive, and may contain the character set [A-Za-z0-9].
-- `devices` - The name of some of your devices to send. Device names are optional, may be up to 25 characters long, and will contain the character set [A-Za-z0-9_-]. 
+- `devices` - The name of some of your devices to send. Device names are optional, may be up to 25 characters long, and will contain the character set [A-Za-z0-9_-].
   If device name does not specify, or the specified device name is no longer enabled/valid, notifications will be sent to all active devices for that user to avoid losing messages
 - `sound` - The name of a supported sound to override your default sound choice, more information see [sounds](https://pushover.net/api#sounds).
 
@@ -397,7 +422,7 @@ A webhook receiver allows the user to define:
 - `basicAuth.username` - The username for basic auth.
 - `basicAuth.password` - Password for basic auth, and `type` is [credential](./credential.md).
 - `bearerToken` - Token for bearer authentication, and `type` is [credential](./credential.md).
-- `proxyUrl` - HTTP proxy server used to connect to the targets.  
+- `proxyUrl` - HTTP proxy server used to connect to the targets.
 - [tlsConfig](#TlsConfig) - TLS configuration to use to connect to the targets, it needs to be set when the scheme is https.
 
 #### TlsConfig
@@ -410,7 +435,7 @@ A webhook receiver allows the user to define:
 - `serverName` - Used to verify the hostname for the targets.
 - `insecureSkipVerify` - Disable target certificate validation.
 
-#### 
+####
 
 ## WeChat Receiver
 

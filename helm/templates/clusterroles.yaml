@@ -98,14 +98,25 @@ rules:
   verbs:
   - create
 
-{{- if .Values.kubesphere.enabled }}
-{{- if or (eq .Values.kubesphere.version "v3.1.0")  (eq .Values.kubesphere.version "v3.2.0") }}
+{{- $sidecar := include "nm.tenantSidecarRBAC" . }}
+{{- if $sidecar }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: notification-manager-tenant-sidecar-role
 rules:
+{{- if eq $sidecar "nexus" }}
+  - apiGroups: ["iam.nexus.kubesphere.io"]
+    resources: ["users", "groups", "policies", "globalroles", "globalrolebindings", "tenantroles", "tenantrolebindings"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["inventory.nexus.kubesphere.io"]
+    resources: ["clusterprojections"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["tenant.nexus.kubesphere.io"]
+    resources: ["tenants", "projects"]
+    verbs: ["list", "watch"]
+{{- else }}
   - apiGroups:
       - ""
     resources:

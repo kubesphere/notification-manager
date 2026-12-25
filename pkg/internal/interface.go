@@ -5,6 +5,8 @@ import (
 )
 
 type Receiver interface {
+	GetExtensions() Extensions
+	SetExtensions(Extensions)
 	GetTenantID() string
 	GetName() string
 	GetResourceVersion() uint64

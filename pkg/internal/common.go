@@ -19,7 +19,14 @@ type Template struct {
 	TmplText      *v2beta2.ConfigmapKeySelector `json:"tmplText,omitempty"`
 }
 
+// Extensions are immutable after the Receiver is loaded. Clones share them.
+type Extensions struct {
+	Labels      map[string]string
+	Annotations map[string]string
+}
+
 type Common struct {
+	Extensions      Extensions             `json:"-"`
 	Name            string                 `json:"name,omitempty"`
 	ResourceVersion uint64                 `json:"resourceVersion,omitempty"`
 	Type            string                 `json:"type,omitempty"`
@@ -31,6 +38,9 @@ type Common struct {
 	Hash            string                 `json:"hash,omitempty"`
 	Template        `json:"template,omitempty"`
 }
+
+func (c *Common) GetExtensions() Extensions  { return c.Extensions }
+func (c *Common) SetExtensions(e Extensions) { c.Extensions = e }
 
 func (c *Common) GetName() string {
 	return c.Name
@@ -92,6 +102,7 @@ func (c *Common) GetHash() string {
 func (c *Common) Clone() *Common {
 
 	return &Common{
+		Extensions:     c.Extensions,
 		Name:           c.Name,
 		Type:           c.Type,
 		TenantID:       c.TenantID,
